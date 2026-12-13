@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/filemote/Filemote">
+    <file>style.css</file>
+  </gresource>
+  <gresource prefix="/io/github/filemote/Filemote/icons/scalable/apps">
+    <file>io.github.filemote.Filemote.svg</file>
+  </gresource>
+</gresources>

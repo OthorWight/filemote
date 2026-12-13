@@ -1,0 +1,43 @@
+# Make outputs and standalone compiler artifacts
+/build/
+/filemote
+*.o
+*.d
+
+# Coverage, profiling and diagnostics
+*.gcda
+*.gcno
+*.gcov
+*.profraw
+*.profdata
+/perf.data
+/perf.data.old
+/core
+/core.[0-9]*
+*.log
+
+# Private staging directories left by interrupted Filemote operations
+.filemote-copy-*/
+.filemote-archive-*/
+.filemote-move-*/
+.filemote-recovery-*/
+
+# Local environment and tool settings
+.env
+.env.*
+!.env.example
+!.env.sample
+/.aws/
+/.agents/
+/.codex/
+/compile_commands.json
+/.cache/clangd/
+/.idea/
+/.vscode/
+
+# Editor backups and desktop metadata
+*~
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

@@ -1,0 +1,62 @@
+name: Filemote checks
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        gtk: [system, '4.12.5']
+    env:
+      GIO_USE_VFS: local
+      GDK_BACKEND: x11
+      GSK_RENDERER: cairo
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libarchive-dev zlib1g-dev \
+            libglib2.0-dev librsvg2-common xvfb xauth
+      - name: Build GTK 4.12 for the compatibility run
+        if: matrix.gtk == '4.12.5'
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo apt-get install -y meson ninja-build libjpeg-dev libtiff-dev libpng-dev libepoxy-dev \
+            libxcomposite-dev libxcursor-dev libxdamage-dev libxinerama-dev libxrandr-dev libxi-dev \
+            libfribidi-dev libxkbcommon-dev libgraphene-1.0-dev
+          curl -fsSL --retry 3 https://download.gnome.org/sources/gtk/4.12/gtk-4.12.5.tar.xz -o gtk.tar.xz
+          echo '28b356d590ee68ef626e2ef9820b2dd21441484a9a042a5a3f0c40e9dfc4f4f8  gtk.tar.xz' | sha256sum -c -
+          tar -xf gtk.tar.xz
+          meson setup gtk-build gtk-4.12.5 --prefix="$PWD/gtk-min" --libdir=lib --wrap-mode=nodownload \
+            --buildtype=plain -Dauto_features=disabled -Dwayland-backend=false -Dmedia-gstreamer=disabled \
+            -Dintrospection=disabled -Dbuild-demos=false -Dbuild-testsuite=false -Dbuild-examples=false -Dbuild-tests=false
+          ninja -C gtk-build -j4 install
+          echo "PKG_CONFIG_PATH=$PWD/gtk-min/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$PWD/gtk-min/lib" >> "$GITHUB_ENV"
+          echo "XDG_DATA_DIRS=$PWD/gtk-min/share:/usr/local/share:/usr/share" >> "$GITHUB_ENV"
+      - name: Check build flags and dependencies
+        run: |
+          pkg-config --modversion gtk4
+          make check-deps check-build
+      - name: Build and test on two filesystems
+        shell: bash
+        run: |
+          test "$(stat -c %d .)" != "$(stat -c %d /dev/shm)"
+          TMPDIR=/dev/shm xvfb-run -a make -sj4 --output-sync=target check-strict CHECK_UI=1 | tee "$RUNNER_TEMP/results"
+          if grep -iE '^ok .*# skip' "$RUNNER_TEMP/results"; then
+            echo 'A required test was skipped' >&2
+            exit 1
+          fi
+          for case in cross-filesystem-{move,sync-failed,retirement-failed,directory,late-edit} restart-revalidates-published-tree; do
+            grep -Eq "^ok [0-9]+ /transfer/$case$" "$RUNNER_TEMP/results"
+          done
+          if [ "${{ matrix.gtk }}" = 4.12.5 ]; then
+            pkg-config --exact-version=4.12.5 gtk4
+            ldd build/strict/filemote | grep -F "libgtk-4.so.1 => $RUNNER_TEMP/gtk-min/lib/"
+          fi

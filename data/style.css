@@ -1,0 +1,390 @@
+.filemote-titlebar {
+    padding: 0 6px;
+    border-bottom: 1px solid alpha(currentColor, 0.14);
+}
+
+.filemote-titlebar menubar {
+    background: transparent;
+}
+
+.filemote-titlebar menubar > item {
+    padding: 4px 8px;
+    border-radius: 6px;
+}
+
+.filemote-tabs,
+.filemote-tabs > header,
+.filemote-tabs > header > tabs {
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+.filemote-tabs > stack {
+    min-height: 0;
+}
+
+.filemote-tabs > header > tabs > tab {
+    min-height: 28px;
+    padding: 0 6px 0 10px;
+    margin: 3px 2px;
+    border: 1px solid alpha(currentColor, 0.12);
+    border-radius: 8px;
+    background-color: alpha(currentColor, 0.06);
+    background-image: none;
+    box-shadow: none;
+}
+
+.filemote-tabs > header > tabs > tab:hover {
+    background-color: alpha(currentColor, 0.10);
+    border-color: alpha(currentColor, 0.20);
+}
+
+.filemote-tabs > header > tabs > tab:checked {
+    background-color: alpha(@theme_selected_bg_color, 0.18);
+    border-color: alpha(@theme_selected_bg_color, 0.8);
+}
+
+.filemote-tabs > header > tabs > tab:checked:hover {
+    background-color: alpha(@theme_selected_bg_color, 0.24);
+}
+
+.filemote-tabs > header > tabs > tab.file-drop-target,
+.file-surface .file-drop-target,
+.file-surface.file-drop-target {
+    box-shadow: inset 0 0 0 2px alpha(@theme_selected_bg_color, 0.85);
+}
+
+.filemote-tabs button.flat,
+.title-tools button,
+.file-toolbar button.flat,
+.inspector-heading button {
+    min-width: 20px;
+    min-height: 22px;
+    padding: 1px 3px;
+}
+
+.filemote-tabs button.flat {
+    min-width: 16px;
+    min-height: 16px;
+    padding: 1px;
+}
+
+.title-tools button:checked,
+.filemote-status button:checked {
+    background: alpha(@theme_selected_bg_color, 0.18);
+    box-shadow: inset 0 0 0 1px alpha(@theme_selected_bg_color, 0.35);
+}
+
+.places,
+.inspector {
+    background-color: @theme_bg_color;
+    color: @theme_fg_color;
+}
+
+.places viewport > box {
+    padding: 5px 7px 8px;
+}
+
+.place-heading {
+    min-height: 24px;
+    margin: 9px 4px 2px;
+    padding: 0 5px;
+    font-size: 0.88em;
+    font-weight: 600;
+    color: alpha(@theme_fg_color, 0.69);
+}
+
+.place-heading button.flat {
+    min-width: 18px;
+    min-height: 18px;
+    padding: 0;
+}
+
+.place-row {
+    min-height: 26px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+}
+
+.place-row.current-place {
+    background: alpha(@theme_selected_bg_color, 0.15);
+    border-color: alpha(@theme_selected_bg_color, 0.28);
+    font-weight: 600;
+}
+
+.place-row:focus-visible {
+    outline: 1px solid @theme_selected_bg_color;
+    outline-offset: -1px;
+}
+
+.place-icon {
+    color: alpha(@theme_fg_color, 0.76);
+}
+
+.current-place .place-icon {
+    color: mix(@theme_fg_color, @theme_selected_bg_color, 0.40);
+}
+
+.file-toolbar {
+    padding: 6px 7px;
+    background: @theme_bg_color;
+    color: @theme_fg_color;
+    border-bottom: 1px solid alpha(currentColor, 0.14);
+}
+
+.workspace > separator,
+paned > separator {
+    min-width: 1px;
+    background: alpha(@theme_fg_color, 0.14);
+}
+
+.workspace > separator {
+    min-width: 3px;
+    background: alpha(@theme_fg_color, 0.13);
+}
+
+.sidebar-split > separator {
+    min-width: 4px;
+}
+
+.workspace > separator:hover,
+paned > separator:hover {
+    background: alpha(@theme_selected_bg_color, 0.55);
+}
+
+.workspace .file-pane .file-toolbar {
+    box-shadow: inset 0 -2px 0 transparent;
+}
+
+.workspace .active-pane .file-toolbar {
+    box-shadow: inset 0 -2px 0 alpha(@theme_selected_bg_color, 0.45);
+}
+
+.breadcrumbs {
+    min-height: 25px;
+    border: 1px solid alpha(@theme_fg_color, 0.17);
+    border-radius: 6px;
+    background: @theme_base_color;
+    color: @theme_text_color;
+}
+
+.breadcrumbs button.flat {
+    padding: 0 6px;
+    min-height: 23px;
+    margin: 1px 0;
+}
+
+.current-crumb {
+    font-weight: 600;
+}
+
+.find-bar {
+    padding: 5px 8px;
+    background: @theme_bg_color;
+    color: @theme_fg_color;
+    border-bottom: 1px solid alpha(currentColor, 0.13);
+}
+
+.file-surface,
+.file-list,
+.file-grid {
+    background: @theme_base_color;
+    color: @theme_text_color;
+}
+
+.file-list > header {
+    background: shade(@theme_bg_color, 0.99);
+    color: @theme_fg_color;
+    border-bottom: 1px solid alpha(currentColor, 0.13);
+}
+
+.file-list > header > button {
+    min-height: 28px;
+    padding: 0 10px;
+    font-weight: 600;
+    font-size: 0.91em;
+    border-radius: 0;
+}
+
+.column-picker {
+    min-width: 215px;
+    padding: 5px;
+}
+
+.column-picker .heading {
+    font-weight: 700;
+}
+
+.column-picker checkbutton {
+    min-height: 23px;
+}
+
+.column-drag-handle {
+    min-width: 26px;
+    border-radius: 4px;
+    color: alpha(currentColor, 0.65);
+}
+
+.column-drag-handle:hover {
+    background: alpha(currentColor, 0.09);
+}
+
+.column-drag-handle:focus-visible {
+    outline: 1px solid @theme_selected_bg_color;
+    outline-offset: -1px;
+}
+
+.column-option.dragging {
+    opacity: 0.5;
+}
+
+.column-option.drop-before {
+    box-shadow: inset 0 2px @theme_selected_bg_color;
+}
+
+.column-option.drop-after {
+    box-shadow: inset 0 -2px @theme_selected_bg_color;
+}
+
+.file-list > listview > row:nth-child(even):not(:selected):not(:hover) {
+    background: alpha(@theme_fg_color, 0.027);
+}
+
+.file-list > listview > row,
+.file-list > listview > row > cell {
+    padding: 0;
+    margin: 0;
+}
+
+.file-cell {
+    min-height: 26px;
+    padding: 0 10px;
+}
+
+.file-metadata {
+    opacity: 0.76;
+}
+
+.file-grid {
+    padding: 4px;
+}
+
+.file-grid > child {
+    padding: 2px;
+    border-radius: 7px;
+}
+
+.file-tile {
+    padding: 3px 4px;
+}
+
+.folder-icon {
+    color: mix(@theme_text_color, @theme_selected_bg_color, 0.46);
+}
+
+row:selected .folder-icon,
+child:selected .folder-icon {
+    color: inherit;
+}
+
+.empty-icon {
+    color: alpha(@theme_text_color, 0.4);
+}
+
+.empty-title {
+    font-weight: 600;
+}
+
+.inspector-heading {
+    min-height: 39px;
+    padding: 0 8px 0 14px;
+    border-bottom: 1px solid alpha(currentColor, 0.13);
+    font-weight: 600;
+}
+
+.inspector-body {
+    padding: 16px 14px;
+}
+
+.inspector-details {
+    padding: 0 14px 16px;
+}
+
+.identity-icon {
+    color: mix(@theme_fg_color, @theme_selected_bg_color, 0.44);
+}
+
+.identity-name {
+    font-weight: 700;
+}
+
+.preview-surface {
+    background: @theme_base_color;
+    border: 1px solid alpha(currentColor, 0.15);
+    border-radius: 6px;
+}
+
+.preview-status {
+    padding: 6px 7px;
+}
+
+.contents-row {
+    padding: 4px 7px;
+}
+
+.preview-resize-handle {
+    min-height: 14px;
+    border-radius: 4px;
+    background-image: linear-gradient(alpha(currentColor, 0.4), alpha(currentColor, 0.4));
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: 30px 3px;
+}
+
+.preview-resize-handle:hover,
+.preview-resize-handle:focus-visible {
+    background-image: linear-gradient(@theme_selected_bg_color, @theme_selected_bg_color);
+}
+
+.preview-resize-handle:focus-visible {
+    outline: 1px solid @theme_selected_bg_color;
+    outline-offset: -1px;
+}
+
+.filemote-status {
+    padding: 3px 8px;
+    background: shade(@theme_bg_color, 0.96);
+    color: @theme_fg_color;
+    border-top: 1px solid alpha(currentColor, 0.14);
+}
+
+.filemote-status button {
+    padding: 0 6px;
+    min-height: 22px;
+    min-width: 16px;
+}
+
+.filemote-status separator {
+    margin: 3px 3px;
+}
+
+.command-palette {
+    padding: 12px;
+}
+
+.palette-surface {
+    border: 1px solid alpha(currentColor, 0.14);
+    border-radius: 7px;
+}
+
+.palette-row {
+    padding: 5px 9px;
+}
+
+.file-prompt {
+    padding: 16px 18px;
+}
