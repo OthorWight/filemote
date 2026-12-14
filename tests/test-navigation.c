@@ -511,6 +511,147 @@ static GtkWidget *find_widget(GtkWidget *widget, GType type)
     return NULL;
 }
 
+static void wait_for_layout(GtkWidget *view)
+{
+    GdkFrameClock *clock = gtk_widget_get_frame_clock(view);
+    gint64 frame = gdk_frame_clock_get_frame_counter(clock);
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    while (gdk_frame_clock_get_frame_counter(clock) < frame + 2) {
+        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+        gtk_widget_queue_draw(view);
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(1000);
+    }
+}
+
+static void wait_for_first_file(GListModel *model, const char *name, goffset size)
+{
+    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    for (;;) {
+        g_autoptr(GFileInfo) info = g_list_model_get_item(model, 0);
+        if (info && g_str_equal(g_file_info_get_name(info), name) && g_file_info_get_size(info) == size)
+            return;
+        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+        if (!g_main_context_iteration(NULL, FALSE))
+            g_usleep(1000);
+    }
+}
+
+static gboolean exercise_download(gpointer data)
+{
+    GtkApplication *app = GTK_APPLICATION(g_application_get_default());
+    GtkWindow *window = gtk_application_get_windows(app)->data;
+    wait_for_loads();
+    for (guint i = 0; i < 400; i++) {
+        g_autofree char *name = g_strdup_printf("item-%03u", i);
+        g_autoptr(GFile) file = g_file_get_child(data, name);
+        g_assert_true(g_file_set_contents(g_file_peek_path(file), "", 0, NULL));
+    }
+    g_autoptr(GFile) download = g_file_get_child(data, "download.part");
+    int fd = g_open(g_file_peek_path(download), O_CREAT | O_WRONLY, 0600);
+    g_assert_cmpint(fd, >=, 0);
+    fm_pane_go(left, data);
+    wait_for_loads();
+    GtkWidget *list = find_widget(fm_pane_widget(left), GTK_TYPE_COLUMN_VIEW);
+    GtkSelectionModel *selection = gtk_column_view_get_model(GTK_COLUMN_VIEW(list));
+    GListModel *model = G_LIST_MODEL(selection);
+    gtk_selection_model_select_item(selection, 1, TRUE);
+    gtk_selection_model_select_item(selection, 0, FALSE);
+    g_autoptr(GFileInfo) stable = g_list_model_get_item(model, 1);
+    goffset size = 0;
+
+    for (guint i = 0; i < 4; i++) {
+        if (i == 2)
+            fm_pane_set_grid(left, TRUE);
+        GtkWidget *view = i < 2 ? list : find_widget(fm_pane_widget(left), GTK_TYPE_GRID_VIEW);
+        wait_for_layout(view);
+        GtkAdjustment *scroll = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(view));
+        double range = gtk_adjustment_get_upper(scroll) - gtk_adjustment_get_page_size(scroll);
+        g_assert_cmpfloat(range, >, 0);
+        gtk_adjustment_set_value(scroll, range * (i % 2 ? 0.25 : 0.75));
+        wait_for_layout(view);
+        double position = gtk_adjustment_get_value(scroll);
+        if (i % 2 == 0) {
+            /* Keep scrolling through several monitor batches, then verify
+             * that the first update after the pause has the latest size. */
+            g_autoptr(GFileInfo) initial = g_list_model_get_item(model, 0);
+            gint64 stop = g_get_monotonic_time() + 650 * G_TIME_SPAN_MILLISECOND;
+            while (g_get_monotonic_time() < stop) {
+                position += 2;
+                gtk_adjustment_set_value(scroll, position);
+                g_assert_cmpint(write(fd, "x", 1), ==, 1);
+                size++;
+                wait_for_layout(view);
+                g_autoptr(GFileInfo) current = g_list_model_get_item(model, 0);
+                g_assert_true(current == initial);
+            }
+        }
+        g_assert_cmpint(write(fd, "x", 1), ==, 1);
+        wait_for_first_file(model, "download.part", ++size);
+        /* Scroll between the monitor update and the next layout. Replacing
+         * the whole model here used to send GTK straight to the bottom. */
+        position += i % 2 ? -80 : 80;
+        gtk_adjustment_set_value(scroll, position);
+        wait_for_layout(view);
+        g_assert_cmpfloat_with_epsilon(gtk_adjustment_get_value(scroll), position, 1.0);
+        g_autoptr(GFileInfo) selected = fm_pane_single_info(left);
+        g_assert_true(selected == stable);
+    }
+    g_assert_cmpint(close(fd), ==, 0);
+    g_autoptr(GFile) finished = g_file_get_child(data, "download.zip");
+    g_assert_cmpint(g_rename(g_file_peek_path(download), g_file_peek_path(finished)), ==, 0);
+    wait_for_first_file(model, "download.zip", size);
+    g_assert_cmpuint(fm_pane_count(left), ==, 401);
+    g_assert_true(gtk_selection_model_is_selected(selection, 1));
+    gtk_window_close(window);
+    return G_SOURCE_REMOVE;
+}
+
+static GListModel *pane_model(FmPane *pane)
+{
+    GtkWidget *list = find_widget(fm_pane_widget(pane), GTK_TYPE_COLUMN_VIEW);
+    return G_LIST_MODEL(gtk_column_view_get_model(GTK_COLUMN_VIEW(list)));
+}
+
+static gboolean exercise_background_download(gpointer data)
+{
+    (void) data;
+    GtkApplication *app = GTK_APPLICATION(g_application_get_default());
+    GtkWindow *window = gtk_application_get_windows(app)->data;
+    wait_for_loads();
+    g_autoptr(GFile) file = g_file_get_child(fm_pane_location(left), "item");
+    int fd = g_open(g_file_peek_path(file), O_WRONLY | O_APPEND, 0);
+    g_assert_cmpint(fd, >=, 0);
+    g_autoptr(GFileInfo) original = g_list_model_get_item(pane_model(left), 0);
+    goffset size = g_file_info_get_size(original);
+
+    /* Both tabs watch the same file. Use the visible tab's updates to wait
+     * for real monitor events without relying on a fixed sleep. */
+    navigate(window, "new-tab");
+    g_assert_false(gtk_widget_get_mapped(fm_pane_widget(left)));
+    g_assert_true(g_file_equal(fm_pane_location(left), fm_pane_location(second_tab)));
+    g_autoptr(GFile) added = g_file_get_child(fm_pane_location(right), "added");
+    g_assert_true(g_file_set_contents(g_file_peek_path(added), "new", -1, NULL));
+    for (guint i = 0; i < 3; i++) {
+        g_assert_cmpint(write(fd, "x", 1), ==, 1);
+        wait_for_first_file(pane_model(second_tab), "item", ++size);
+        g_autoptr(GFileInfo) hidden = g_list_model_get_item(pane_model(left), 0);
+        g_assert_true(hidden == original);
+        g_assert_cmpuint(fm_pane_count(right), ==, 0);
+    }
+
+    navigate(window, "previous-tab");
+    wait_for_first_file(pane_model(left), "item", size);
+    wait_for_first_file(pane_model(right), "added", 3);
+    /* Both visible panes remain live, even when only one has focus. */
+    g_autoptr(GFile) renamed = g_file_get_child(fm_pane_location(right), "renamed");
+    g_assert_cmpint(g_rename(g_file_peek_path(added), g_file_peek_path(renamed)), ==, 0);
+    wait_for_first_file(pane_model(right), "renamed", 3);
+    g_assert_cmpint(close(fd), ==, 0);
+    gtk_window_close(window);
+    return G_SOURCE_REMOVE;
+}
+
 static GtkTextView *find_preview(GtkWidget *widget)
 {
     return GTK_TEXT_VIEW(find_widget(widget, GTK_TYPE_TEXT_VIEW));
@@ -1145,6 +1286,8 @@ static void mount_removed(void) { run_split(exercise_mount_removed); }
 static void split_navigation(void) { run_split(exercise_navigation); }
 static void history(void) { run_split(exercise_history); }
 static void selection(void) { run_split(exercise_selection); }
+static void download(void) { run_split(exercise_download); }
+static void background_download(void) { run_split(exercise_background_download); }
 static void filter_filenames(void) { run_split(exercise_filter); }
 static void failed_refresh(void) { run_split(exercise_failed_refresh); }
 static void failed_destination(void) { run_split(exercise_failed_destination); }
@@ -1165,6 +1308,8 @@ int __wrap_main(int argc, char **argv)
     g_test_add_func("/navigation/split-destinations", split_navigation);
     g_test_add_func("/navigation/history", history);
     g_test_add_func("/navigation/selection", selection);
+    g_test_add_func("/navigation/download", download);
+    g_test_add_func("/navigation/background-download", background_download);
     g_test_add_func("/navigation/filter-filenames", filter_filenames);
     g_test_add_func("/navigation/failed-refresh", failed_refresh);
     g_test_add_func("/navigation/failed-destination", failed_destination);

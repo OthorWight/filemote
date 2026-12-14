@@ -2,11 +2,13 @@
 #include "uri.h"
 #include "drag.h"
 
-typedef enum { VISIT_NEW, VISIT_BACK, VISIT_FORWARD, VISIT_REFRESH } Visit;
-enum { COMPACT_NAME_WIDTH = 145, TYPEAHEAD_TIMEOUT_MS = 1200 };
+typedef enum { VISIT_NEW, VISIT_BACK, VISIT_FORWARD, VISIT_REFRESH, VISIT_UPDATE } Visit;
+enum { COMPACT_NAME_WIDTH = 145, TYPEAHEAD_TIMEOUT_MS = 1200, MAX_UPDATED_FILES = 16 };
+enum { MONITOR_DELAY_MS = 160, SCROLL_SETTLE_MS = 200, METADATA_INTERVAL_MS = 1000 };
 
 typedef struct {
     GFile *folder;
+    GPtrArray *changes;
     Visit visit;
     char *filesystem;
     guint hidden_count;
@@ -34,12 +36,15 @@ struct _FmPane {
     char *filesystem;
     GPtrArray *back, *forward;
     GFileMonitor *monitor;
+    GPtrArray *changes;
+    guint recent_rows[MAX_UPDATED_FILES], recent_count;
     GCancellable *loading;
     guint reload_source, hidden_count;
+    gint64 scroll_until, next_metadata_update;
     char *query, *typeahead;
     gint64 typeahead_time;
     gboolean typeahead_one_key;
-    gboolean hidden, grid_enabled, updating, applying_view, dirty;
+    gboolean hidden, grid_enabled, updating, applying_view, reload_all;
 };
 
 static void load_folder(FmPane *pane, GFile *folder, Visit visit);
@@ -55,14 +60,20 @@ static GtkWidget *icon_button(const char *icon, const char *label)
     return button;
 }
 
+static void clear_pending_changes(FmPane *pane)
+{
+    g_clear_handle_id(&pane->reload_source, g_source_remove);
+    g_clear_pointer(&pane->changes, g_ptr_array_unref);
+    pane->reload_all = FALSE;
+}
+
 static void cancel_load(FmPane *pane)
 {
     if (pane->loading)
         g_cancellable_cancel(pane->loading);
     g_clear_object(&pane->loading);
     g_clear_object(&pane->requested);
-    g_clear_handle_id(&pane->reload_source, g_source_remove);
-    pane->dirty = FALSE;
+    clear_pending_changes(pane);
 }
 
 static void stop_monitor(FmPane *pane)
@@ -487,11 +498,22 @@ static void background_menu(GtkGestureClick *gesture, int count, double x, doubl
     gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
 }
 
-static GtkWidget *scroll_view(GtkWidget *view)
+static void view_scrolled(GtkAdjustment *adjustment, GtkWidget *root)
+{
+    (void) adjustment;
+    FmPane *pane = g_object_get_data(G_OBJECT(root), "filemote-state");
+    pane->scroll_until = g_get_monotonic_time() + SCROLL_SETTLE_MS * G_TIME_SPAN_MILLISECOND;
+}
+
+static GtkWidget *scroll_view(FmPane *pane, GtkWidget *view)
 {
     GtkWidget *scroller = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), view);
+    g_signal_connect_object(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroller)),
+                            "value-changed", G_CALLBACK(view_scrolled), pane->root, 0);
+    g_signal_connect_object(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(scroller)),
+                            "value-changed", G_CALLBACK(view_scrolled), pane->root, 0);
     return scroller;
 }
 
@@ -857,8 +879,8 @@ static void make_views(FmPane *pane)
     g_signal_connect(pane->grid, "activate", G_CALLBACK(view_activated), pane);
 
     pane->views = gtk_stack_new();
-    gtk_stack_add_named(GTK_STACK(pane->views), scroll_view(pane->list), "list");
-    gtk_stack_add_named(GTK_STACK(pane->views), scroll_view(pane->grid), "grid");
+    gtk_stack_add_named(GTK_STACK(pane->views), scroll_view(pane, pane->list), "list");
+    gtk_stack_add_named(GTK_STACK(pane->views), scroll_view(pane, pane->grid), "grid");
     GtkEventController *focus = gtk_event_controller_focus_new();
     g_signal_connect(focus, "leave", G_CALLBACK(view_focus_left), pane);
     gtk_widget_add_controller(pane->views, focus);
@@ -1169,19 +1191,56 @@ static void make_toolbar(FmPane *pane)
     gtk_box_append(GTK_BOX(pane->find_bar), close);
 }
 
+static void apply_pending_changes(FmPane *pane)
+{
+    if (pane->loading || (!pane->changes && !pane->reload_all) || !gtk_widget_get_mapped(pane->root))
+        return;
+    if (pane->changes && !pane->reload_all && !pane->unavailable)
+        load_folder(pane, pane->location, VISIT_UPDATE);
+    else
+        fm_pane_refresh(pane);
+}
+
 static gboolean reload_after_change(gpointer data)
 {
     FmPane *pane = data;
+    /* Even a single replacement can invalidate GTK's layout for many rows.
+     * Let scroll motion finish, but never delay structural changes or F5. */
+    if (pane->changes && !pane->reload_all && gtk_widget_get_mapped(pane->root) &&
+        g_get_monotonic_time() < MAX(pane->scroll_until, pane->next_metadata_update))
+        return G_SOURCE_CONTINUE;
     pane->reload_source = 0;
-    fm_pane_refresh(pane);
+    apply_pending_changes(pane);
     return G_SOURCE_REMOVE;
+}
+
+static void schedule_reload(FmPane *pane)
+{
+    /* A hidden tab retains one bounded batch until it is mapped again. */
+    if (!pane->reload_source && !pane->loading && gtk_widget_get_mapped(pane->root))
+        pane->reload_source = g_timeout_add(MONITOR_DELAY_MS, reload_after_change, pane);
+}
+
+static gboolean queue_file_change(FmPane *pane, GFile *file)
+{
+    if (!file || !g_file_is_native(file) || !g_file_has_parent(file, pane->location))
+        return FALSE;
+    if (pane->requested && !g_file_equal(pane->requested, pane->location))
+        return FALSE;
+
+    if (!pane->changes)
+        pane->changes = g_ptr_array_new_with_free_func(g_object_unref);
+    if (g_ptr_array_find_with_equal_func(pane->changes, file, (GEqualFunc) g_file_equal, NULL))
+        return TRUE;
+    if (pane->changes->len >= MAX_UPDATED_FILES)
+        return FALSE;
+    g_ptr_array_add(pane->changes, g_object_ref(file));
+    return TRUE;
 }
 
 static void monitor_changed(GFileMonitor *monitor, GFile *file, GFile *other,
                             GFileMonitorEvent event, gpointer data)
 {
-    (void) file;
-    (void) other;
     FmPane *pane = data;
     if (pane->monitor != monitor || event == G_FILE_MONITOR_EVENT_PRE_UNMOUNT)
         return;
@@ -1191,9 +1250,13 @@ static void monitor_changed(GFileMonitor *monitor, GFile *file, GFile *other,
             pane->callbacks.report("Drive disconnected.", pane->callbacks.data);
         return;
     }
-    pane->dirty = TRUE;
-    if (!pane->reload_source)
-        pane->reload_source = g_timeout_add(160, reload_after_change, pane);
+    /* A growing download can produce writes for minutes. Keep unrelated rows
+     * alive so GTK retains its scroll anchor while the user is scrolling. */
+    gboolean metadata = event == G_FILE_MONITOR_EVENT_CHANGED || event == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT ||
+                        event == G_FILE_MONITOR_EVENT_ATTRIBUTE_CHANGED;
+    if (!pane->reload_all && (other || !metadata || !queue_file_change(pane, file)))
+        pane->reload_all = TRUE;
+    schedule_reload(pane);
 }
 
 static void watch_location(FmPane *pane)
@@ -1210,8 +1273,25 @@ static void watch_location(FmPane *pane)
 static void load_free(Load *load)
 {
     g_object_unref(load->folder);
+    g_clear_pointer(&load->changes, g_ptr_array_unref);
     g_free(load->filesystem);
     g_free(load);
+}
+
+static GPtrArray *read_changes(GPtrArray *changes, GCancellable *cancellable)
+{
+    g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_object_unref);
+    for (guint i = 0; i < changes->len; i++) {
+        g_autoptr(GFileInfo) info = g_file_query_info(changes->pdata[i], FM_FILE_ATTRIBUTES,
+            G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancellable, NULL);
+        /* A rename, a link or a change to .hidden can affect other rows. */
+        if (!info || g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR ||
+            g_file_info_get_attribute_uint32(info, G_FILE_ATTRIBUTE_UNIX_NLINK) > 1 ||
+            g_str_equal(g_file_info_get_name(info), ".hidden"))
+            return NULL;
+        g_ptr_array_add(files, g_steal_pointer(&info));
+    }
+    return g_steal_pointer(&files);
 }
 
 static void load_thread(GTask *task, gpointer source, gpointer data, GCancellable *cancellable)
@@ -1219,16 +1299,22 @@ static void load_thread(GTask *task, gpointer source, gpointer data, GCancellabl
     (void) source;
     Load *load = data;
     g_autoptr(GError) error = NULL;
-    GPtrArray *files = fm_list_files(load->folder, cancellable, &error);
+    GPtrArray *files = load->changes ? read_changes(load->changes, cancellable) : NULL;
+    if (!files) {
+        g_clear_pointer(&load->changes, g_ptr_array_unref);
+        files = fm_list_files(load->folder, cancellable, &error);
+    }
     if (!files) {
         g_task_return_error(task, g_steal_pointer(&error));
         return;
     }
 
-    g_autoptr(GFileInfo) folder_info = g_file_query_info(load->folder, G_FILE_ATTRIBUTE_ID_FILESYSTEM,
-        G_FILE_QUERY_INFO_NONE, cancellable, NULL);
-    if (folder_info)
-        load->filesystem = g_strdup(g_file_info_get_attribute_string(folder_info, G_FILE_ATTRIBUTE_ID_FILESYSTEM));
+    if (!load->changes) {
+        g_autoptr(GFileInfo) folder_info = g_file_query_info(load->folder, G_FILE_ATTRIBUTE_ID_FILESYSTEM,
+            G_FILE_QUERY_INFO_NONE, cancellable, NULL);
+        if (folder_info)
+            load->filesystem = g_strdup(g_file_info_get_attribute_string(folder_info, G_FILE_ATTRIBUTE_ID_FILESYSTEM));
+    }
 
     for (guint i = 0; i < files->len; i++) {
         GFileInfo *info = g_ptr_array_index(files, i);
@@ -1332,6 +1418,55 @@ static guint find_departed_folder(FmPane *pane, GFile *previous)
     return GTK_INVALID_LIST_POSITION;
 }
 
+static gboolean same_name(gconstpointer a, gconstpointer b)
+{
+    return g_str_equal(g_file_info_get_name((GFileInfo *) a), g_file_info_get_name((GFileInfo *) b));
+}
+
+static gboolean find_changed_row(FmPane *pane, GFileInfo *info, guint *position)
+{
+    /* Repeated writes usually touch the same few files. These are positions
+     * in the underlying store, independent of the current sort and filter. */
+    for (guint i = 0; i < pane->recent_count; i++) {
+        guint index = pane->recent_rows[i];
+        g_autoptr(GFileInfo) row = g_list_model_get_item(G_LIST_MODEL(pane->files), index);
+        if (row && same_name(row, info)) {
+            *position = index;
+            return TRUE;
+        }
+    }
+    if (!g_list_store_find_with_equal_func(pane->files, info, same_name, position))
+        return FALSE;
+    if (pane->recent_count == MAX_UPDATED_FILES)
+        pane->recent_count = 0;
+    pane->recent_rows[pane->recent_count++] = *position;
+    return TRUE;
+}
+
+static gboolean update_rows(FmPane *pane, GPtrArray *files)
+{
+    guint positions[MAX_UPDATED_FILES];
+    for (guint i = 0; i < files->len; i++) {
+        if (!find_changed_row(pane, files->pdata[i], &positions[i]))
+            return FALSE;
+    }
+
+    g_autoptr(GPtrArray) previous = fm_pane_selection(pane);
+    pane->updating = TRUE;
+    for (guint i = 0; i < files->len; i++) {
+        g_autoptr(GFileInfo) old = g_list_model_get_item(G_LIST_MODEL(pane->files), positions[i]);
+        pane->hidden_count -= g_file_info_get_is_hidden(old);
+        pane->hidden_count += g_file_info_get_is_hidden(files->pdata[i]);
+        g_list_store_splice(pane->files, positions[i], 1, &files->pdata[i], 1);
+    }
+    /* GtkMultiSelection keeps unchanged rows selected across a re-sort. */
+    if (fm_pane_selection_count(pane) != previous->len)
+        restore_selection(pane, previous);
+    pane->updating = FALSE;
+    update_view(pane);
+    return TRUE;
+}
+
 static void load_done(GObject *source, GAsyncResult *result, gpointer data)
 {
     (void) source;
@@ -1348,8 +1483,8 @@ static void load_done(GObject *source, GAsyncResult *result, gpointer data)
         return;
     g_clear_object(&pane->loading);
     g_clear_object(&pane->requested);
-    if (pane->dirty && !pane->reload_source)
-        pane->reload_source = g_timeout_add(160, reload_after_change, pane);
+    if (pane->reload_all || pane->changes)
+        schedule_reload(pane);
 
     Load *load = g_task_get_task_data(task);
     g_autoptr(GError) error = NULL;
@@ -1372,6 +1507,21 @@ static void load_done(GObject *source, GAsyncResult *result, gpointer data)
         return;
     }
 
+    if (load->changes) {
+        /* Scrolling can start while the worker is reading metadata. Re-query
+         * the batch after motion stops so the displayed sizes are current. */
+        if (!gtk_widget_get_mapped(pane->root) || g_get_monotonic_time() < pane->scroll_until) {
+            for (guint i = 0; !pane->reload_all && i < load->changes->len; i++)
+                pane->reload_all = !queue_file_change(pane, load->changes->pdata[i]);
+            schedule_reload(pane);
+        } else if (!update_rows(pane, files)) {
+            fm_pane_refresh(pane);
+        } else {
+            pane->next_metadata_update = g_get_monotonic_time() + METADATA_INTERVAL_MS * G_TIME_SPAN_MILLISECOND;
+        }
+        return;
+    }
+
     gboolean had_focus = gtk_event_controller_focus_contains_focus(
         g_object_get_data(widget, "filemote-focus"));
     gboolean recovering = pane->unavailable && gtk_widget_has_focus(pane->root);
@@ -1383,6 +1533,8 @@ static void load_done(GObject *source, GAsyncResult *result, gpointer data)
     pane->filesystem = g_steal_pointer(&load->filesystem);
     gtk_selection_model_unselect_all(GTK_SELECTION_MODEL(pane->selection));
     pane->hidden_count = load->hidden_count;
+    pane->recent_count = 0;
+    pane->next_metadata_update = 0;
     g_list_store_splice(pane->files, 0, fm_pane_total(pane), files->pdata, files->len);
     guint position = GTK_INVALID_LIST_POSITION;
     if (previous)
@@ -1413,6 +1565,10 @@ static void load_folder(FmPane *pane, GFile *folder, Visit visit)
 {
     Load *load = g_new0(Load, 1);
     load->folder = g_object_ref(folder);
+    if (visit == VISIT_UPDATE) {
+        load->changes = g_steal_pointer(&pane->changes);
+        visit = VISIT_REFRESH;
+    }
     load->visit = visit;
     cancel_load(pane);
     pane->loading = g_cancellable_new();
@@ -1421,6 +1577,8 @@ static void load_folder(FmPane *pane, GFile *folder, Visit visit)
     GWeakRef *reference = g_new0(GWeakRef, 1);
     g_weak_ref_init(reference, G_OBJECT(pane->root));
     g_autoptr(GTask) task = g_task_new(NULL, pane->loading, load_done, reference);
+    if (load->changes)
+        g_task_set_priority(task, G_PRIORITY_DEFAULT_IDLE);
     g_task_set_task_data(task, load, (GDestroyNotify) load_free);
     g_task_run_in_thread(task, load_thread);
 
@@ -1441,6 +1599,7 @@ FmPane *fm_pane_new(GFile *initial, gboolean hidden, const FmPaneCallbacks *call
     gtk_widget_add_css_class(pane->root, "file-pane");
     gtk_widget_set_focusable(pane->root, TRUE);
     g_object_set_data_full(G_OBJECT(pane->root), "filemote-state", pane, (GDestroyNotify) pane_free);
+    g_signal_connect_swapped(pane->root, "map", G_CALLBACK(apply_pending_changes), pane);
     pane->grid_zoom = g_object_ref_sink(gtk_adjustment_new(FM_GRID_ZOOM_DEFAULT, FM_GRID_ZOOM_MIN,
         FM_GRID_ZOOM_MAX, FM_GRID_ZOOM_STEP, FM_GRID_ZOOM_STEP, 0));
     register_sort_actions(pane);
@@ -1558,7 +1717,7 @@ void fm_pane_up(FmPane *pane)
 void fm_pane_refresh(FmPane *pane)
 {
     if (pane->loading)
-        pane->dirty = TRUE;
+        pane->reload_all = TRUE;
     else if (pane->location)
         load_folder(pane, pane->location, VISIT_REFRESH);
     else if (pane->unavailable)
@@ -1601,8 +1760,7 @@ gboolean fm_pane_mount_removed(FmPane *pane, GFile *root)
         g_clear_object(&pane->unavailable);
     if (location_lost) {
         stop_monitor(pane);
-        g_clear_handle_id(&pane->reload_source, g_source_remove);
-        pane->dirty = FALSE;
+        clear_pending_changes(pane);
         g_clear_object(&pane->location);
 
         pane->updating = TRUE;

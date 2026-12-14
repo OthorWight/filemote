@@ -131,7 +131,9 @@ When the destination reports free space, Filemote checks it before extraction an
 
 Filemote stages the output on the destination filesystem, checks the contents of newly created archives, and publishes completed results without overwriting existing items. It preserves the original files and archives. Extraction uses a numbered name when the output name is taken. Use mounted filesystem paths for local or network sources and destinations. Corrupt archives, password-protected archives, and unsafe entries produce an error. Filemote extracts regular files, folders, and relative symbolic links whose targets contain no `..` components. Run `make check` for archive regression tests.
 
-Filemote refreshes open folders when it detects changes. If a selected item is replaced, the replacement loses the selection. Before renaming, moving, trashing or permanently deleting a selected item, Filemote checks that it still matches the entry you selected. If the check fails, refresh the folder and select the item again. For a symbolic link, the check applies to the link itself.
+Both visible panes update as files change. During a download, Filemote updates the displayed file size about once a second and pauses those updates while you scroll. Renames, additions, removals and F5 still work during scrolling. Background tabs group filesystem notifications and refresh when you return to them.
+
+If a selected item is replaced, the replacement loses the selection. Before renaming, moving, trashing or permanently deleting a selected item, Filemote checks that it still matches the entry you selected. If the check fails, refresh the folder and select the item again. For a symbolic link, the check applies to the link itself.
 
 If a refresh fails, Filemote clears the outdated listing and selection. File operations in that pane and transfers into it stay disabled until a folder loads successfully. Press F5 to retry or navigate elsewhere. If opening another folder fails, the current listing and selection stay available.
 
